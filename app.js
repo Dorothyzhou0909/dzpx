@@ -244,6 +244,12 @@
     }
     html += '</div></div>';
     $app.innerHTML = html; bindTop();
+    // 12-14：回到首页时看一眼线上有没有发新版；有就自动刷新（首页没有会丢的东西），不用让人按 Ctrl+F5
+    fetch("d/meta.json?t=" + Date.now()).then(function (r) { return r.json(); }).then(function (m) {
+      if (m && m.ver && m.ver !== S.meta.ver && !S.sending && !sessionStorage.getItem("dz_rl_" + m.ver)) {
+        sessionStorage.setItem("dz_rl_" + m.ver, "1"); location.reload();
+      }
+    }).catch(function () {});
     setTimeout(function () { var r = el("rg"); if (r) r.style.strokeDashoffset = C * (1 - done / total); }, 120);
     $app.querySelectorAll("[data-c]").forEach(function (b) { b.onclick = function () { go("/c/" + b.dataset.c); }; });
     $app.querySelectorAll("[data-x]").forEach(function (b) { b.onclick = function () { go("/x/" + b.dataset.x); }; });
@@ -539,7 +545,7 @@
   function needClick(e) {
     if (e && e.name && e.name !== "NotAllowedError") return;
     setPlaying(false);
-    el("sb").innerHTML = '<span class="msg">点下面橙色的播放键，开始播放</span>';
+    if (el("sb")) el("sb").innerHTML ='<span class="msg">点下面橙色的播放键，开始播放</span>';
   }
 
   function refreshUI() {
@@ -619,8 +625,14 @@
     var au = audioOf(s);
     if (au) {
       PL.lv = au.v;
+      // 12-14：网慢时配音要下几秒，这期间给个提示，免得以为卡住了
+      var waitT = setTimeout(function () {
+        if (PL === token && PL.cur === i && !PL.audio && el("sb") && !el("sb").innerHTML) el("sb").innerHTML = '<span class="msg wait">配音加载中……</span>';
+      }, 900);
       blobUrl(au.p, "audio/mpeg").then(function (u) {
+        clearTimeout(waitT);
         if (PL !== token || PL.cur !== i) return;
+        var w = el("sb").querySelector(".wait"); if (w) el("sb").innerHTML = "";
         var a = new Audio(u); a.playbackRate = S.speed; PL.audio = a;
         a.onended = function () { slideDone(i); };
         (function loop() {
@@ -630,7 +642,9 @@
         })();
         if (PL.playing) a.play().catch(needClick);
       }).catch(function () {
+        clearTimeout(waitT);
         if (PL !== token || PL.cur !== i) return;
+        el("sb").innerHTML = "";
         toast("这一页的配音没下载下来，先放字幕；点「↺ 重听」可以再试");
         fallback(lines, i);
       });
@@ -906,7 +920,7 @@
       if (over || PL !== tk) return; over = true;
       box.querySelectorAll(".op").forEach(function (x) { x.disabled = true; });
       var fb = el("qfb"); fb.className = "fb no";
-      fb.innerHTML = '😴 嘟嘟发现你好像走神了，这次记为“没答”。 <button class="btn" id="qbk">我回来了，重听这一页</button>';
+      fb.innerHTML = '嘟嘟发现你好像走神了，这次记为“没答”。 <button class="btn" id="qbk">我回来了，重听这一页</button>';
       PL.mascot.quiet(true, "喂～醒醒！");
       el("qbk").onclick = function () { PL.mascot.quiet(false); close(function () { show(i); }); };
     }, LIMIT * 1000);
