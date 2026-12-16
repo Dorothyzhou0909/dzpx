@@ -950,18 +950,34 @@
     var p = P(cid);
     if (c.chapters.length && p.front < flat(c).length) { toast("先把课件看完，才能考试"); return go("/c/" + cid); }
     if (!c.chapters.length && !allCoursesPassed()) { toast("前面的课都通过后才能考结业考试"); return go("/"); }
-    var qs = c.exam.questions, TY = { single: "单选", multi: "多选", judge: "判断" };
+    var raw = c.exam.questions, TY = { single: "单选", multi: "多选", judge: "判断" };
+    /* 12-16 新人反馈题目固定好背：每次考试题目顺序、选项顺序都重新打乱。
+       输入框的 name / value 仍用原题号、原选项号，判分和成绩记录不受影响。
+       “以上都是”“上述三项全失去”这类选项固定放最后；题目写 "fixed": true 不打乱选项。
+       答到一半刷新：打乱结果和已选答案一起存在本机，回来还是同一张卷。 */
+    var dk = pkey() + "_draft_" + cid, draft = ls(dk);
+    var plan = draft && draft.v === 2 && draft.n === raw.length ? draft : null;
+    if (!plan) {
+      plan = { v: 2, n: raw.length, ans: [], order: shuffle(raw.map(function (_, k) { return k; })), perm: raw.map(function (q) {
+        var o = q.type === "judge" ? [0, 1] : q.options.map(function (_, j) { return j; });
+        if (q.type === "judge" || q.fixed) return o;
+        var tail = o.filter(function (j) { return /以上|上述/.test(q.options[j]) && /都|全|均|三项/.test(q.options[j]); });
+        return shuffle(o.filter(function (j) { return tail.indexOf(j) < 0; })).concat(tail);
+      }) };
+      ls(dk, plan);
+    }
+    var qs = plan.order.map(function (k) { return raw[k]; });
     var h = topbar() + '<div class="exam"><h2>' + esc(c.title) + ' · 考试</h2>' +
       '<div class="rule">共 ' + qs.length + ' 题，满分 100，' + (c.exam.pass || 90) + ' 分及格。多选题全部选对才得分。' +
       (p.tries ? '这是第 ' + (p.tries + 1) + ' 次考。' : '') + '</div><div id="res"></div><div id="qs">';
     qs.forEach(function (q, i) {
-      var multi = q.type === "multi";
+      var multi = q.type === "multi", k = plan.order[i];
       var opts = q.type === "judge" ? ["正确", "错误"] : q.options;
       h += '<div class="q" id="q' + i + '"><div class="qt"><b>' + (i + 1) + '.</b>' + esc(q.q) +
         '<span class="ty">' + TY[q.type] + ' · ' + q.score + ' 分</span></div>';
-      opts.forEach(function (o, j) {
-        h += '<label><input type="' + (multi ? "checkbox" : "radio") + '" name="a' + i + '" value="' + j + '"><span>' +
-          String.fromCharCode(65 + j) + '. ' + esc(o) + '</span></label>';
+      plan.perm[k].forEach(function (j, d) {
+        h += '<label data-o="' + j + '"><input type="' + (multi ? "checkbox" : "radio") + '" name="a' + k + '" value="' + j + '"><span>' +
+          String.fromCharCode(65 + d) + '. ' + esc(opts[j]) + '</span></label>';
       });
       h += '</div>';
     });
@@ -969,7 +985,7 @@
     $app.innerHTML = h; bindTop();
     function answers() {
       return qs.map(function (q, i) {
-        return Array.prototype.map.call(document.querySelectorAll('input[name="a' + i + '"]:checked'), function (x) { return +x.value; });
+        return Array.prototype.map.call(document.querySelectorAll('input[name="a' + plan.order[i] + '"]:checked'), function (x) { return +x.value; });
       });
     }
     function upd() {
@@ -977,18 +993,17 @@
       el("left").textContent = n ? "还有 " + n + " 题没答" : "都答完了，可以交卷";
     }
     /* 答到一半刷新或误关页面：已选的答案留在本机，回来接着答 */
-    var dk = pkey() + "_draft_" + cid, draft = ls(dk);
-    if (draft && draft.length === qs.length) draft.forEach(function (a, i) {
-      (a || []).forEach(function (v) { var x = document.querySelector('input[name="a' + i + '"][value="' + v + '"]'); if (x) x.checked = true; });
+    (plan.ans || []).forEach(function (a, i) {
+      (a || []).forEach(function (v) { var x = document.querySelector('input[name="a' + plan.order[i] + '"][value="' + v + '"]'); if (x) x.checked = true; });
     });
-    $app.querySelector("#qs").addEventListener("change", function () { ls(dk, answers()); upd(); }); upd();
+    $app.querySelector("#qs").addEventListener("change", function () { plan.ans = answers(); ls(dk, plan); upd(); }); upd();
     el("sub").onclick = function () {
       var A = answers(), miss = A.filter(function (a) { return !a.length; }).length;
       if (miss && !confirm("还有 " + miss + " 题没答，确定交卷？")) return;
-      var score = 0, wrong = [];
+      var score = 0, wrong = [], wrongRaw = [];
       qs.forEach(function (q, i) {
         var ok = A[i].slice().sort().join(",") === q.answer.slice().sort().join(",");
-        if (ok) score += q.score; else wrong.push(i + 1);
+        if (ok) score += q.score; else { wrong.push(i + 1); wrongRaw.push(plan.order[i] + 1); }
       });
       var pass = score >= (c.exam.pass || 90);
       p.tries += 1; p.best = Math.max(p.best || 0, score); if (pass) p.passed = true; saveProg();
@@ -997,7 +1012,8 @@
         var e = el("q" + i), ok = wrong.indexOf(i + 1) < 0;
         e.classList.add(ok ? "right" : "wrong");
         e.querySelectorAll("input").forEach(function (x) { x.disabled = true; });
-        if (pass) e.querySelectorAll("label").forEach(function (lb, j) {
+        if (pass) e.querySelectorAll("label").forEach(function (lb) {
+          var j = +lb.getAttribute("data-o");
           if (q.answer.indexOf(j) >= 0) lb.classList.add("ans");
           else if (A[i].indexOf(j) >= 0) lb.classList.add("mis");
         });
@@ -1005,7 +1021,7 @@
       document.querySelector(".submitbar").style.display = "none";
       var r = el("res");
       r.innerHTML = '<div class="result ' + (pass ? "ok" : "no") + '"><div class="sc">' + score + ' 分</div>' +
-        '<p>' + (pass ? "通过了！下面标出了每题的正确答案。" : "没到 " + (c.exam.pass || 90) + " 分。标红的是答错的题：第 " + wrong.join("、") + " 题。回去重看相关内容，再考一次。") + '</p>' +
+        '<p>' + (pass ? "通过了！下面标出了每题的正确答案。" : "没到 " + (c.exam.pass || 90) + " 分。标红的是答错的题：第 " + wrong.join("、") + " 题。回去重看相关内容，再考一次（下次题目顺序和选项会重新打乱）。") + '</p>' +
         '<div class="acts" id="acts"></div><p id="sent" style="font-size:13px"></p></div>';
       var acts = el("acts");
       acts.innerHTML = (pass ? '<button class="btn" id="bh">回课程首页</button>' :
@@ -1015,7 +1031,7 @@
       if (el("br")) el("br").onclick = function () { renderExam(cid); };
       window.scrollTo(0, 0);
       if (pass) confetti(document.body);
-      report(c, score, pass, p.tries, wrong);
+      report(c, score, pass, p.tries, wrongRaw);   // 记原卷题号，以后好统计哪道题错得多
     };
   }
 
